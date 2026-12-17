@@ -2,6 +2,7 @@ import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable } from 'rxjs';
 import { ConfigService } from './config.service';
+import { descargarArchivo } from './descarga-archivo';
 
 /**
  * Servicio centralizado para las consultas a la API de Django Rest Framework.
@@ -19,6 +20,25 @@ export class ApiService {
    */
   private get baseUrl(): string {
     return this.fixUrl(this.configService.apiUrl());
+  }
+
+  /**
+   * Descarga un Excel que el backend genera en streaming (p. ej. 'StockAprobado/exportar_excel/').
+   * Envía como parámetros los filtros con valor, igual que los listados.
+   * @param endpoint Ruta del recurso de exportación.
+   * @param filtros Filtros de la consulta.
+   * @param alProgresar Recibe el porcentaje estimado de avance.
+   */
+  descargarExcel(endpoint: string, filtros: Record<string, any> = {}, alProgresar?: (porcentaje: number) => void): Promise<void> {
+    let params = new HttpParams();
+    Object.entries(filtros).forEach(([clave, valor]) => {
+      if (valor !== undefined && valor !== null && String(valor).trim() !== '') {
+        params = params.set(clave, String(valor));
+      }
+    });
+    const base = this.baseUrl.endsWith('/') ? this.baseUrl : `${this.baseUrl}/`;
+    const ruta = endpoint.startsWith('/') ? endpoint.slice(1) : endpoint;
+    return descargarArchivo(this.http, `${base}${ruta}`, params, alProgresar);
   }
 
   /**

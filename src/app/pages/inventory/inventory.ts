@@ -1,7 +1,6 @@
 import { Component, signal, computed, inject, OnInit, OnDestroy, effect, ElementRef, untracked } from '@angular/core';
 import { CommonModule, DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import * as XLSX from 'xlsx';
 import { firstValueFrom, Subscription } from 'rxjs';
 import { ApiService } from '../../services/api.service';
 import { ThemeService } from '../../services/theme.service';
@@ -380,276 +379,48 @@ export class InventoryComponent implements OnInit, OnDestroy {
 
   /**
    * Descarga todos los registros de la búsqueda actual en un archivo Excel.
+   * El backend arma el archivo en streaming (agrupado por código, con tránsito y subtotales).
    */
   async descargarExcel() {
+    const filtros = this.searchService.filtros();
     if (this.verTransito()) {
-      await this.ejecutarExportacionExcelTransito();
+      await this.exportarExcel('SI_Transito/exportar_excel/', filtros, this.loadingExportGeneral, this.exportProgressGeneral);
       return;
     }
-
-    const filtros = this.searchService.filtros();
-    await this.ejecutarExportacionExcel(
-      filtros,
-      'Stock_Almacenaje',
+    await this.exportarExcel(
+      'StockInventario/exportar_excel/',
+      { ...filtros, nombre: 'Stock_Almacenaje', subtotales: '1' }, // Incluye subtotales en el reporte general
       this.loadingExportGeneral,
-      this.exportProgressGeneral,
-      true // Incluir subtotales en el reporte general
+      this.exportProgressGeneral
     );
   }
 
   /**
-   * Exporta la tabla SI_Transito completa a Excel usando el parámetro top=1000.
-   */
-  private async ejecutarExportacionExcelTransito() {
-    if (this.loadingExportGeneral()) return;
-
-    this.loadingExportGeneral.set(true);
-    this.exportProgressGeneral.set(0);
-    console.log('Iniciando exportación a Excel de SI_Transito (top=1000)...');
-
-    try {
-      const filtros = this.searchService.filtros();
-      const response: any = await firstValueFrom(this.apiService.getSITransito(filtros, 1000));
-
-      if (!response) {
-        throw new Error('No se recibió respuesta del servidor');
-      }
-
-      const allData = response.results || (Array.isArray(response) ? response : []);
-
-      if (allData.length === 0) {
-        alert('No hay datos de tránsito para exportar');
-        this.loadingExportGeneral.set(false);
-        return;
-      }
-
-      this.exportProgressGeneral.set(100);
-
-      const excelRows = allData.map((item: any) => ({
-        'PROVEEDOR': this.filterDataService.obtenerProveedorConsolidado(item.prov) || item.prov || '',
-        'GRUPO': item.grupo || '',
-        'LINEA': item.linea || '',
-        'TIPO': (item.tipo_producto || '').trim(),
-        'CÓDIGO': item.prod || '',
-        'DESCRIPCIÓN': item.descripcion || '',
-        'EMPRESA': item.empresa || '',
-        'FECHA MOV.': item.fecha_mov || '',
-        'ESTADO': item.estado || '',
-        'CANTIDAD': parseFloat(item.cantidad || '0'),
-        'CANT. ATENDIDA': parseFloat(item.cant_aten || '0'),
-        'CANT. PENDIENTE': parseFloat(item.cant_pend || '0')
-      }));
-
-      const worksheet = XLSX.utils.json_to_sheet(excelRows);
-      const workbook = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(workbook, worksheet, 'Stock Tránsito');
-
-      const fileName = `Stock_Transito_${new Date().toISOString().split('T')[0]}.xlsx`;
-      XLSX.writeFile(workbook, fileName);
-    } catch (error) {
-      console.error('Error exportando a Excel de Tránsito:', error);
-      alert('Error al generar el archivo Excel de Tránsito');
-    } finally {
-      this.loadingExportGeneral.set(false);
-    }
-  }
-
-  /**
-   * Descarga el stock total con filtros específicos para el área de Heridas.
+   * Descarga el stock total con filtros específicos para el área de Heridas (sin subtotales).
    */
   async descargarExcelHeridas() {
     const filtros = {
       ...this.searchService.filtros(),
-      tipo_almacenaje__in: 'INKJET,IMPORTACION EN PROCESO DE APROBACION,STOCK DISPONIBLE,DEVOLUCION EN PROCESO,COMPRA LOCAL EN PROCESO DE REVISION'
+      tipo_almacenaje__in: 'INKJET,IMPORTACION EN PROCESO DE APROBACION,STOCK DISPONIBLE,DEVOLUCION EN PROCESO,COMPRA LOCAL EN PROCESO DE REVISION',
+      nombre: 'Stock_Heridas_Quemados',
+      subtotales: '0'
     };
-    await this.ejecutarExportacionExcel(
-      filtros,
-      'Stock_Heridas_Quemados',
-      this.loadingExportHeridas,
-      this.exportProgressHeridas,
-      false // No incluir subtotales en el reporte de heridas y quemados
-    );
+    await this.exportarExcel('StockInventario/exportar_excel/', filtros, this.loadingExportHeridas, this.exportProgressHeridas);
   }
 
   /**
-   * Lógica base optimizada para exportación a Excel.
+   * Pide el Excel al backend y lo descarga, mostrando el avance en el botón correspondiente.
    */
-  private async ejecutarExportacionExcel(
-    filtros: any,
-    baseFileName: string,
-    loadingSignal: any,
-    progressSignal: any,
-    incluirSubtotales: boolean = true
-  ) {
+  private async exportarExcel(endpoint: string, filtros: any, loadingSignal: any, progressSignal: any) {
     if (loadingSignal()) return;
 
     loadingSignal.set(true);
     progressSignal.set(0);
-    console.log(`Iniciando exportación a Excel paralela (${baseFileName})...`);
-
     try {
-      const top = 1000;
-
-      // Primera llamada para obtener el conteo total y la primera página
-      const firstResponse: any = await firstValueFrom(this.apiService.getStockInventario(filtros, top));
-
-      if (!firstResponse) {
-        throw new Error('No se recibió respuesta del servidor');
-      }
-
-      const totalRecords = firstResponse.count || 0;
-      let allData = [...(firstResponse.results || [])];
-
-      if (totalRecords === 0) {
-        alert('No hay datos para exportar');
-        loadingSignal.set(false);
-        return;
-      }
-
-      const totalPages = Math.ceil(totalRecords / top);
-      progressSignal.set(Math.round((1 / totalPages) * 100));
-
-      if (totalPages > 1) {
-        const promises: Promise<any>[] = [];
-        for (let i = 2; i <= totalPages; i++) {
-          const pageParams = { ...filtros, page: i, top: top };
-          const p = firstValueFrom(this.apiService.getStockInventario(pageParams)).then((resp: any) => {
-            const currentProgress = progressSignal();
-            progressSignal.set(Math.min(99, currentProgress + Math.round((1 / totalPages) * 100)));
-            return resp.results || [];
-          });
-          promises.push(p);
-        }
-
-        const additionalResults = await Promise.all(promises);
-        additionalResults.forEach(results => {
-          allData = [...allData, ...results];
-        });
-      }
-
-      progressSignal.set(100);
-
-      // Consultar la tabla de tránsito para integrar en la exportación Excel
-      const transitoResp: any = await firstValueFrom(this.apiService.getSITransito(filtros, 1000)).catch(err => {
-        console.error('Error al obtener SI_Transito para Excel:', err);
-        return { results: [] };
-      });
-      const rawTransitoExcel = transitoResp?.results || (Array.isArray(transitoResp) ? transitoResp : []);
-      const mapaTransitoExcel = new Map<string, any[]>();
-      rawTransitoExcel.forEach((tReg: any) => {
-        const cod = (tReg.prod || '').trim().toUpperCase();
-        const tip = (tReg.tipo_producto || '').trim().toUpperCase();
-        if (cod && tip) {
-          const clave = `${cod}_${tip}`;
-          if (!mapaTransitoExcel.has(clave)) mapaTransitoExcel.set(clave, []);
-          mapaTransitoExcel.get(clave)?.push(tReg);
-        }
-      });
-
-      // Agrupar por código + tipo
-      const gruposExcel = new Map<string, any[]>();
-      allData.forEach((item: any) => {
-        const key = `${item.prod_id?.codigo || ''}_${item.prod_id?.tipo || ''}`;
-        if (!gruposExcel.has(key)) gruposExcel.set(key, []);
-        gruposExcel.get(key)!.push(item);
-      });
-
-      const excelRows: any[] = [];
-
-      gruposExcel.forEach((items) => {
-        const codigoClean = (items[0]?.prod_id?.codigo || '').trim().toUpperCase();
-        const tipoClean = (items[0]?.prod_id?.tipo || '').trim().toUpperCase();
-        const claveTransito = `${codigoClean}_${tipoClean}`;
-
-        const totalStock = items.reduce((sum: number, i: any) => sum + (i.stock > 0 ? i.stock : 0), 0);
-        const itemsGrupoExcel: any[] = [];
-
-        if (totalStock > 0) {
-          items.forEach((item: any) => { if ((item.stock || 0) > 0) itemsGrupoExcel.push(item); });
-        } else {
-          if ((items[0]?.prod_id?.tipo || '').trim().toUpperCase() === 'MER') {
-            itemsGrupoExcel.push({ ...items[0], almacenaje: 'STOCK CERO', stock: 0, esEspecialCero: true });
-          }
-        }
-
-        let sumaGrupo = 0;
-
-        // 1. Agregar filas individuales de stock físico o stock cero
-        itemsGrupoExcel.forEach((item: any) => {
-          if (item.stock > 0) {
-            sumaGrupo += item.stock;
-          }
-          const provConsolidado = this.filterDataService.obtenerProveedorConsolidado(item.prod_id?.prov_id) || item.prod_id?.prov_id || '';
-          excelRows.push({
-            'PROVEEDOR': provConsolidado,
-            'GRUPO': item.prod_id?.grupo_id || '',
-            'LINEA': item.prod_id?.linea_id || '',
-            'TIPO': (item.prod_id?.tipo || '').trim(),
-            'CÓDIGO': item.prod_id?.codigo || '',
-            'DESCRIPCIÓN': item.prod_id?.descripcion || '',
-            'EMPRESA Y DEPOSITO': item.almacenaje || '',
-            'CANTIDAD': item.stock || 0
-          });
-        });
-
-        // 2. Agregar filas de stock en tránsito si existen para este producto
-        const coincidenciasTransito = mapaTransitoExcel.get(claveTransito) || [];
-        if (coincidenciasTransito.length > 0) {
-          const transitoPorEmpresa = new Map<string, { registro: any; totalCantPend: number }>();
-          coincidenciasTransito.forEach((tReg: any) => {
-            const nombreEmpresa = this.filterDataService.obtenerNombreEmpresa(tReg.empresa) || tReg.empresa || 'EMPRESA';
-            const cantPend = parseFloat(tReg.cant_pend || '0') || 0;
-
-            if (transitoPorEmpresa.has(nombreEmpresa)) {
-              transitoPorEmpresa.get(nombreEmpresa)!.totalCantPend += cantPend;
-            } else {
-              transitoPorEmpresa.set(nombreEmpresa, { registro: tReg, totalCantPend: cantPend });
-            }
-          });
-
-          transitoPorEmpresa.forEach(({ registro, totalCantPend }, nombreEmpresa) => {
-            if (totalCantPend > 0) {
-              sumaGrupo += totalCantPend;
-              const primerStock = items[0];
-              const provConsolidado = this.filterDataService.obtenerProveedorConsolidado(registro.prov);
-              excelRows.push({
-                'PROVEEDOR': provConsolidado || registro.prov || primerStock?.prod_id?.prov_id || '',
-                'GRUPO': registro.grupo || primerStock?.prod_id?.grupo_id || '',
-                'LINEA': registro.linea || primerStock?.prod_id?.linea_id || '',
-                'TIPO': (registro.tipo_producto || primerStock?.prod_id?.tipo || '').trim(),
-                'CÓDIGO': registro.prod || primerStock?.prod_id?.codigo || '',
-                'DESCRIPCIÓN': registro.descripcion || primerStock?.prod_id?.descripcion || '',
-                'EMPRESA Y DEPOSITO': `${nombreEmpresa} | STOCK EN TRANSITO`,
-                'CANTIDAD': totalCantPend
-              });
-            }
-          });
-        }
-
-        // 3. Fila de subtotal por código si incluirSubtotales es verdadero
-        if (incluirSubtotales) {
-          excelRows.push({
-            'PROVEEDOR': '-',
-            'GRUPO': '-',
-            'LINEA': '-',
-            'TIPO': '-',
-            'CÓDIGO': '-',
-            'DESCRIPCIÓN': 'SUMA DEL TOTAL POR CÓDIGO',
-            'EMPRESA Y DEPOSITO': '-',
-            'CANTIDAD': sumaGrupo
-          });
-        }
-      });
-
-      const worksheet = XLSX.utils.json_to_sheet(excelRows);
-      const workbook = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(workbook, worksheet, 'Stock Almacenaje');
-
-      const fileName = `${baseFileName}_${new Date().toISOString().split('T')[0]}.xlsx`;
-      XLSX.writeFile(workbook, fileName);
-    } catch (error) {
+      await this.apiService.descargarExcel(endpoint, filtros, porcentaje => progressSignal.set(porcentaje));
+    } catch (error: any) {
       console.error('Error exportando a Excel:', error);
-      alert('Error al generar el archivo Excel');
+      alert(error?.message || 'Error al generar el archivo Excel');
     } finally {
       loadingSignal.set(false);
     }
